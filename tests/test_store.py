@@ -1,76 +1,79 @@
-import io
-import sys
-from pathlib import Path
-
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from store import InvalidFile, LocalStore  # noqa: E402
-
-BASE = "https://example.test/trip+data/"
+from conftest import parquet_bytes, trip_file
+from store import InvalidFile, LocalStore
 
 
-def parquet_bytes() -> bytes:
-    buf = io.BytesIO()
-    pq.write_table(pa.table({"x": [1]}), buf)
-    return buf.getvalue()
+def test_path_groups_by_trip_type(tmp_path):
+    file = trip_file("fhvhv", "2021-05")
+    assert LocalStore(tmp_path).path(file) == tmp_path / "fhvhv" / "fhvhv_tripdata_2021-05.parquet"
 
 
-def test_path_is_file_name_under_root(tmp_path):
-    assert LocalStore(tmp_path).path(BASE + "green_tripdata_2020-01.parquet") == tmp_path / "green_tripdata_2020-01.parquet"
-
-
-def test_missing_on_empty_or_absent_root_returns_all(tmp_path):
-    urls = [BASE + "a.parquet", BASE + "b.parquet"]
-    assert LocalStore(tmp_path / "nope").missing(urls) == urls
+def test_missing_on_absent_root_returns_all(tmp_path):
+    files = [trip_file("yellow", "2024-01"), trip_file("green", "2024-01")]
+    assert LocalStore(tmp_path / "nope").missing(files) == files
 
 
 def test_missing_skips_valid_files_and_keeps_corrupt_ones(tmp_path):
-    (tmp_path / "valid.parquet").write_bytes(parquet_bytes())
-    (tmp_path / "corrupt.parquet").write_bytes(b"<Error>AccessDenied</Error>")
-    (tmp_path / "absent.parquet.part").write_bytes(parquet_bytes())  # leftover staging file
-    urls = [BASE + "valid.parquet", BASE + "corrupt.parquet", BASE + "absent.parquet"]
+    store = LocalStore(tmp_path)
+    valid, corrupt, absent = trip_file(month="2024-01"), trip_file(month="2024-02"), trip_file(month="2024-03")
+    for f, body in [(valid, parquet_bytes()), (corrupt, b"<Error>AccessDenied</Error>")]:
+        store.path(f).parent.mkdir(parents=True, exist_ok=True)
+        store.path(f).write_bytes(body)
+    store.path(absent).with_name(absent.name + ".part").write_bytes(parquet_bytes())  # leftover staging file
 
-    assert LocalStore(tmp_path).missing(urls) == [BASE + "corrupt.parquet", BASE + "absent.parquet"]
+    assert store.missing([valid, corrupt, absent]) == [corrupt, absent]
 
 
 def test_missing_deduplicates_in_input_order(tmp_path):
-    urls = [BASE + "b.parquet", BASE + "a.parquet", BASE + "b.parquet"]
-    assert LocalStore(tmp_path).missing(urls) == [BASE + "b.parquet", BASE + "a.parquet"]
+    a, b = trip_file(month="2024-01"), trip_file(month="2024-02")
+    assert LocalStore(tmp_path).missing([b, a, b]) == [b, a]
+
+
+def test_missing_adopts_valid_files_from_old_flat_layout(tmp_path):
+    store = LocalStore(tmp_path)
+    file, corrupt = trip_file("green", "2019-12"), trip_file("green", "2020-01")
+    body = parquet_bytes()
+    (tmp_path / file.name).write_bytes(body)
+    (tmp_path / corrupt.name).write_bytes(b"garbage")
+
+    assert store.missing([file, corrupt]) == [corrupt]
+    assert store.path(file).read_bytes() == body
+    assert not (tmp_path / file.name).exists()
+    assert (tmp_path / corrupt.name).exists()  # left alone; the fetch writes to the new location
 
 
 def test_writer_places_valid_file(tmp_path):
     store = LocalStore(tmp_path / "data")
-    url = BASE + "a.parquet"
-    with store.writer(url) as f:
+    file = trip_file()
+    with store.writer(file) as f:
         f.write(parquet_bytes())
 
-    assert store.missing([url]) == []
-    assert sorted(p.name for p in store.root.iterdir()) == ["a.parquet"]
+    assert store.missing([file]) == []
+    assert [p.name for p in store.path(file).parent.iterdir()] == [file.name]
 
 
 def test_writer_rejects_invalid_file_and_keeps_previous(tmp_path):
     store = LocalStore(tmp_path)
-    url = BASE + "a.parquet"
+    file = trip_file()
     good = parquet_bytes()
-    store.path(url).write_bytes(good)
+    store.path(file).parent.mkdir(parents=True)
+    store.path(file).write_bytes(good)
 
     with pytest.raises(InvalidFile):
-        with store.writer(url) as f:
+        with store.writer(file) as f:
             f.write(b"garbage")
 
-    assert store.path(url).read_bytes() == good
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.parquet"]
+    assert store.path(file).read_bytes() == good
+    assert [p.name for p in store.path(file).parent.iterdir()] == [file.name]
 
 
 def test_writer_discards_on_exception(tmp_path):
     store = LocalStore(tmp_path)
+    file = trip_file()
     with pytest.raises(RuntimeError):
-        with store.writer(BASE + "a.parquet") as f:
+        with store.writer(file) as f:
             f.write(parquet_bytes())
             raise RuntimeError("boom")
 
-    assert list(tmp_path.iterdir()) == []
+    assert list(store.path(file).parent.iterdir()) == []

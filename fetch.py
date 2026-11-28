@@ -2,7 +2,7 @@
 Fetch Trip Record Files: download each one and place it in the local store.
 
 A file only appears in the store once it has been fully downloaded, matches the expected
-length, and the store accepts it as readable parquet. Failures never raise; every URL yields
+length, and the store accepts it as readable parquet. Failures never raise; every file yields
 an Outcome.
 """
 import logging
@@ -15,6 +15,7 @@ from typing import Callable, Iterable, Iterator, List, Literal, Optional, Tuple
 import requests
 
 from store import InvalidFile, LocalStore
+from trip_record import TripRecordFile
 
 OutcomeKind = Literal["ok", "http_error", "network_error", "invalid_parquet"]
 
@@ -29,7 +30,7 @@ REQUEST_TIMEOUT = (10, 60)  # connect, read (seconds)
 
 @dataclass(frozen=True)
 class Outcome:
-    url: str
+    file: TripRecordFile
     kind: OutcomeKind
     path: Optional[Path] = None
     detail: str = ""
@@ -66,54 +67,54 @@ def requests_fetcher(url: str) -> Tuple[Optional[int], Iterator[bytes]]:
 
 
 def fetch_all(
-    urls: Iterable[str],
+    files: Iterable[TripRecordFile],
     store: LocalStore,
     fetcher: Fetcher = requests_fetcher,
     max_workers: int = 8,
     backoff: float = 1.0,
 ) -> List[Outcome]:
     """
-    Fetch every URL into the store concurrently, returning one Outcome per URL in input order.
+    Fetch every file into the store concurrently, returning one Outcome per file in input order.
 
     Transient failures (network errors, HTTP 5xx and 429) are retried up to MAX_ATTEMPTS times,
     waiting backoff, then 2 * backoff, ... seconds between attempts.
     """
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        return list(pool.map(lambda url: _fetch_one(url, store, fetcher, backoff), urls))
+        return list(pool.map(lambda file: _fetch_one(file, store, fetcher, backoff), files))
 
 
-def _fetch_one(url: str, store: LocalStore, fetcher: Fetcher, backoff: float) -> Outcome:
-    logging.info("Downloading file '%s'", url)
+def _fetch_one(file: TripRecordFile, store: LocalStore, fetcher: Fetcher, backoff: float) -> Outcome:
+    logging.info("Downloading file '%s'", file.url)
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        outcome = _attempt(url, store, fetcher)
+        outcome = _attempt(file, store, fetcher)
         if outcome.kind == "ok" or not _is_transient(outcome) or attempt == MAX_ATTEMPTS:
             break
         delay = backoff * 2 ** (attempt - 1)
-        logging.warning("Attempt %d for '%s' failed (%s), retrying in %.1fs", attempt, url, outcome.detail, delay)
+        logging.warning("Attempt %d for '%s' failed (%s), retrying in %.1fs", attempt, file.url, outcome.detail, delay)
         time.sleep(delay)
     if outcome.kind == "ok":
-        logging.info("Finished downloading file '%s'", url)
+        logging.info("Finished downloading file '%s'", file.url)
     else:
-        logging.error("Failed to download '%s': %s %s", url, outcome.kind, outcome.detail)
+        logging.error("Failed to download '%s': %s %s", file.url, outcome.kind, outcome.detail)
     return outcome
 
 
-def _attempt(url: str, store: LocalStore, fetcher: Fetcher) -> Outcome:
+def _attempt(file: TripRecordFile, store: LocalStore, fetcher: Fetcher) -> Outcome:
     try:
-        expected_length, chunks = fetcher(url)
-        with store.writer(url) as f:
+        expected_length, chunks = fetcher(file.url)
+        with store.writer(file) as f:
             written = 0
             for chunk in chunks:
                 f.write(chunk)
                 written += len(chunk)
             if expected_length is not None and written != expected_length:
                 raise InvalidFile(f"expected {expected_length} bytes, got {written}")
-        return Outcome(url, "ok", path=store.path(url))
+        return Outcome(file, "ok", path=store.path(file))
     except FetchError as e:
         kind: OutcomeKind = "network_error" if e.status is None else "http_error"
-        return Outcome(url, kind, detail=str(e) if e.status is None else str(e.status))
+        return Outcome(file, kind, detail=str(e) if e.status is None else str(e.status))
     except InvalidFile as e:
-        return Outcome(url, "invalid_parquet", detail=str(e))
+        return Outcome(file, "invalid_parquet", detail=str(e))
 
 
 def _is_transient(outcome: Outcome) -> bool:

@@ -1,24 +1,10 @@
-import io
-import sys
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
-import pytest
+from conftest import parquet_bytes, trip_file
+from fetch import FetchError, fetch_all
+from store import LocalStore
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from fetch import FetchError, fetch_all  # noqa: E402
-from store import LocalStore  # noqa: E402
-
-URL = "https://example.test/trip+data/yellow_tripdata_2024-01.parquet"
-NAME = "yellow_tripdata_2024-01.parquet"
-
-
-def parquet_bytes() -> bytes:
-    buf = io.BytesIO()
-    pq.write_table(pa.table({"trip_distance": [1.2, 3.4]}), buf)
-    return buf.getvalue()
+FILE = trip_file("yellow", "2024-01")
 
 
 class FakeFetcher:
@@ -37,40 +23,34 @@ class FakeFetcher:
         return length, iter([body[: len(body) // 2], body[len(body) // 2:]])
 
 
-def files_in(d: Path):
-    return sorted(p.name for p in d.iterdir())
+def files_under(d: Path):
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
 
 
 def test_valid_file_is_placed(tmp_path):
     body = parquet_bytes()
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=FakeFetcher(body), backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=FakeFetcher(body), backoff=0)
 
     assert outcome.kind == "ok"
-    assert outcome.path == tmp_path / NAME
-    assert (tmp_path / NAME).read_bytes() == body
-    assert files_in(tmp_path) == [NAME]
-
-
-def test_creates_missing_dest_dir(tmp_path):
-    dest = tmp_path / "data"
-    [outcome] = fetch_all([URL], LocalStore(dest), fetcher=FakeFetcher(parquet_bytes()), backoff=0)
-    assert outcome.kind == "ok"
-    assert files_in(dest) == [NAME]
+    assert outcome.file == FILE
+    assert outcome.path == tmp_path / "yellow" / FILE.name
+    assert outcome.path.read_bytes() == body
+    assert files_under(tmp_path) == [f"yellow/{FILE.name}"]
 
 
 def test_404_writes_nothing_and_is_not_retried(tmp_path):
     fetcher = FakeFetcher(FetchError(404))
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
     assert outcome.kind == "http_error"
     assert outcome.detail == "404"
     assert fetcher.calls == 1
-    assert files_in(tmp_path) == []
+    assert files_under(tmp_path) == []
 
 
 def test_503_then_success_is_retried(tmp_path):
     fetcher = FakeFetcher(FetchError(503), parquet_bytes())
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
     assert outcome.kind == "ok"
     assert fetcher.calls == 2
@@ -78,20 +58,20 @@ def test_503_then_success_is_retried(tmp_path):
 
 def test_persistent_network_error_gives_up_after_three_attempts(tmp_path):
     fetcher = FakeFetcher(FetchError(None, "connection reset"))
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
     assert outcome.kind == "network_error"
     assert fetcher.calls == 3
-    assert files_in(tmp_path) == []
+    assert files_under(tmp_path) == []
 
 
 def test_truncated_download_leaves_no_file(tmp_path):
     body = parquet_bytes()
     fetcher = FakeFetcher((len(body) + 100, body))
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
     assert outcome.kind == "invalid_parquet"
-    assert files_in(tmp_path) == []
+    assert files_under(tmp_path) == []
 
 
 def test_error_mid_stream_leaves_no_partial_file(tmp_path):
@@ -101,24 +81,23 @@ def test_error_mid_stream_leaves_no_partial_file(tmp_path):
             raise FetchError(None, "connection dropped")
         return None, chunks()
 
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
     assert outcome.kind == "network_error"
-    assert files_in(tmp_path) == []
+    assert files_under(tmp_path) == []
 
 
 def test_non_parquet_body_is_rejected(tmp_path):
     body = b"<?xml version='1.0'?><Error><Code>AccessDenied</Code></Error>"
-    [outcome] = fetch_all([URL], LocalStore(tmp_path), fetcher=FakeFetcher(body), backoff=0)
+    [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=FakeFetcher(body), backoff=0)
 
     assert outcome.kind == "invalid_parquet"
-    assert files_in(tmp_path) == []
+    assert files_under(tmp_path) == []
 
 
-@pytest.mark.parametrize("n", [5])
-def test_outcomes_follow_input_order(tmp_path, n):
-    urls = [f"https://example.test/f{i}.parquet" for i in range(n)]
-    outcomes = fetch_all(urls, LocalStore(tmp_path), fetcher=FakeFetcher(parquet_bytes()), max_workers=3, backoff=0)
+def test_outcomes_follow_input_order(tmp_path):
+    files = [trip_file("green", f"2020-0{m}") for m in range(1, 6)]
+    outcomes = fetch_all(files, LocalStore(tmp_path), fetcher=FakeFetcher(parquet_bytes()), max_workers=3, backoff=0)
 
-    assert [o.url for o in outcomes] == urls
+    assert [o.file for o in outcomes] == files
     assert all(o.kind == "ok" for o in outcomes)

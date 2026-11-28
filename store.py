@@ -1,15 +1,18 @@
 """
 The local store: where Trip Record Files live on disk, and which ones are already there.
 
-It owns the directory layout, what counts as a valid file, and atomic placement, so a file
-only ever appears under its final name once it has been verified.
+It owns the directory layout (<root>/<trip_type>/<name>), what counts as a valid file, and
+atomic placement, so a file only ever appears under its final name once it has been verified.
 """
+import logging
 import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, Iterable, Iterator, List
 
 import pyarrow.parquet as pq
+
+from trip_record import TripRecordFile
 
 
 class InvalidFile(Exception):
@@ -20,22 +23,30 @@ class LocalStore:
     def __init__(self, root: Path):
         self.root = Path(root)
 
-    def path(self, url: str) -> Path:
-        """Final location of the Trip Record File served at url."""
-        return self.root / url.rsplit("/", 1)[-1]
+    def path(self, file: TripRecordFile) -> Path:
+        """Final location of a Trip Record File."""
+        return self.root / file.trip_type / file.name
 
-    def missing(self, urls: Iterable[str]) -> List[str]:
-        """URLs (deduplicated, in input order) whose file is absent or not readable parquet."""
-        return [url for url in dict.fromkeys(urls) if not _is_readable_parquet(self.path(url))]
+    def missing(self, files: Iterable[TripRecordFile]) -> List[TripRecordFile]:
+        """
+        Files (deduplicated, in input order) absent from the store or not readable parquet.
+        Valid files found at the old flat location (<root>/<name>) are moved into place first.
+        """
+        result = []
+        for file in dict.fromkeys(files):
+            self._adopt_flat(file)
+            if not _is_readable_parquet(self.path(file)):
+                result.append(file)
+        return result
 
     @contextmanager
-    def writer(self, url: str) -> Iterator[BinaryIO]:
+    def writer(self, file: TripRecordFile) -> Iterator[BinaryIO]:
         """
-        Stage a file for url. On normal exit the staged file is verified and moved into place,
+        Stage a file. On normal exit the staged file is verified and moved into place,
         raising InvalidFile if it is not readable parquet. On any exception it is discarded and
         the exception propagates. Raise InvalidFile inside the block to reject it yourself.
         """
-        final = self.path(url)
+        final = self.path(file)
         part = final.with_name(final.name + ".part")
         final.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -45,6 +56,15 @@ class LocalStore:
             os.replace(part, final)
         finally:
             part.unlink(missing_ok=True)
+
+    def _adopt_flat(self, file: TripRecordFile) -> None:
+        flat = self.root / file.name
+        final = self.path(file)
+        if final.exists() or not _is_readable_parquet(flat):
+            return
+        final.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(flat, final)
+        logging.info("Moved '%s' to '%s'", flat, final)
 
 
 def _verify_parquet(path: Path) -> None:

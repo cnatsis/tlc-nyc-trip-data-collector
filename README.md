@@ -27,7 +27,15 @@ pip install -r requirements.txt
 python3 main.py
 ```
 
-Once the downloading of files is complete, they will be stored in the `data` directory.
+Files are stored under `data/<trip type>/`, e.g. `data/yellow/yellow_tripdata_2024-01.parquet`. Re-running only
+downloads files that are new or not yet valid.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ### Docker
 
@@ -37,9 +45,6 @@ Docker image named `com.github.cnatsis/tlc-nyc-trip-data-collector:latest`
 ```bash
 ./run_docker.sh
 ```
-
-**NOTE:** Running this application using ARM architecture processor is currently not supported due to Selenium
-incompatibilities.
 
 ### Versions
 
