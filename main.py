@@ -9,6 +9,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 
 from fetch import fetch_all
+from store import LocalStore
 
 logging.basicConfig(
     format='%(asctime)s %(levelname)-8s %(message)s',
@@ -58,13 +59,17 @@ def main() -> int:
     # Flush URLs to file for future usage
     URL_LIST_FILE.write_text('\n'.join(s3_urls))
 
-    # Download, verify and place all files
-    outcomes = fetch_all(s3_urls, DATA_DIR)
+    # Fetch only the files the local store doesn't already hold as valid parquet
+    store = LocalStore(DATA_DIR)
+    missing = store.missing(s3_urls)
+    logging.info('%d of %d files already in the local store, fetching %d',
+                 len(s3_urls) - len(missing), len(s3_urls), len(missing))
+    outcomes = fetch_all(missing, store)
 
     failed = [o for o in outcomes if o.kind != 'ok']
     for o in failed:
         logging.error("Failed: %s (%s %s)", o.url, o.kind, o.detail)
-    logging.info('Downloaded %d/%d files, %d failed. Total time: %.1fs',
+    logging.info('Fetched %d/%d files, %d failed. Total time: %.1fs',
                  len(outcomes) - len(failed), len(outcomes), len(failed), perf_counter() - start)
     return 1 if failed else 0
 

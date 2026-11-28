@@ -1,19 +1,20 @@
 """
-Fetch Trip Record Files: download, verify and place each file in a destination directory.
+Fetch Trip Record Files: download each one and place it in the local store.
 
-A file only appears under its final name once it has been fully downloaded and verified
-as readable parquet. Failures never raise; every URL yields an Outcome.
+A file only appears in the store once it has been fully downloaded, matches the expected
+length, and the store accepts it as readable parquet. Failures never raise; every URL yields
+an Outcome.
 """
 import logging
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, List, Literal, Optional, Tuple
 
-import pyarrow.parquet as pq
 import requests
+
+from store import InvalidFile, LocalStore
 
 OutcomeKind = Literal["ok", "http_error", "network_error", "invalid_parquet"]
 
@@ -42,10 +43,6 @@ class FetchError(Exception):
         self.status = status
 
 
-class _InvalidFile(Exception):
-    pass
-
-
 def requests_fetcher(url: str) -> Tuple[Optional[int], Iterator[bytes]]:
     """Production Fetcher backed by requests, streaming the response body."""
     try:
@@ -70,27 +67,25 @@ def requests_fetcher(url: str) -> Tuple[Optional[int], Iterator[bytes]]:
 
 def fetch_all(
     urls: Iterable[str],
-    dest_dir: Path,
+    store: LocalStore,
     fetcher: Fetcher = requests_fetcher,
     max_workers: int = 8,
     backoff: float = 1.0,
 ) -> List[Outcome]:
     """
-    Fetch every URL into dest_dir concurrently, returning one Outcome per URL in input order.
+    Fetch every URL into the store concurrently, returning one Outcome per URL in input order.
 
     Transient failures (network errors, HTTP 5xx and 429) are retried up to MAX_ATTEMPTS times,
     waiting backoff, then 2 * backoff, ... seconds between attempts.
     """
-    dest_dir = Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        return list(pool.map(lambda url: _fetch_one(url, dest_dir, fetcher, backoff), urls))
+        return list(pool.map(lambda url: _fetch_one(url, store, fetcher, backoff), urls))
 
 
-def _fetch_one(url: str, dest_dir: Path, fetcher: Fetcher, backoff: float) -> Outcome:
+def _fetch_one(url: str, store: LocalStore, fetcher: Fetcher, backoff: float) -> Outcome:
     logging.info("Downloading file '%s'", url)
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        outcome = _attempt(url, dest_dir, fetcher)
+        outcome = _attempt(url, store, fetcher)
         if outcome.kind == "ok" or not _is_transient(outcome) or attempt == MAX_ATTEMPTS:
             break
         delay = backoff * 2 ** (attempt - 1)
@@ -103,31 +98,22 @@ def _fetch_one(url: str, dest_dir: Path, fetcher: Fetcher, backoff: float) -> Ou
     return outcome
 
 
-def _attempt(url: str, dest_dir: Path, fetcher: Fetcher) -> Outcome:
-    final = dest_dir / url.rsplit("/", 1)[-1]
-    part = final.with_name(final.name + ".part")
+def _attempt(url: str, store: LocalStore, fetcher: Fetcher) -> Outcome:
     try:
         expected_length, chunks = fetcher(url)
-        written = 0
-        with open(part, "wb") as f:
+        with store.writer(url) as f:
+            written = 0
             for chunk in chunks:
                 f.write(chunk)
                 written += len(chunk)
-        if expected_length is not None and written != expected_length:
-            raise _InvalidFile(f"expected {expected_length} bytes, got {written}")
-        try:
-            pq.ParquetFile(part)
-        except Exception as e:
-            raise _InvalidFile(str(e)) from e
-        os.replace(part, final)
-        return Outcome(url, "ok", path=final)
+            if expected_length is not None and written != expected_length:
+                raise InvalidFile(f"expected {expected_length} bytes, got {written}")
+        return Outcome(url, "ok", path=store.path(url))
     except FetchError as e:
         kind: OutcomeKind = "network_error" if e.status is None else "http_error"
         return Outcome(url, kind, detail=str(e) if e.status is None else str(e.status))
-    except _InvalidFile as e:
+    except InvalidFile as e:
         return Outcome(url, "invalid_parquet", detail=str(e))
-    finally:
-        part.unlink(missing_ok=True)
 
 
 def _is_transient(outcome: Outcome) -> bool:
