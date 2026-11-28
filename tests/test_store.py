@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import parquet_bytes, trip_file
+from conftest import ZONE_LOOKUP_CSV, parquet_bytes, trip_file, zone_lookup_file
 from store import InvalidFile, LocalStore
 
 
@@ -76,4 +76,35 @@ def test_writer_discards_on_exception(tmp_path):
             f.write(parquet_bytes())
             raise RuntimeError("boom")
 
+    assert list(store.path(file).parent.iterdir()) == []
+
+
+def test_zone_lookup_lives_in_lookup_dir(tmp_path):
+    assert LocalStore(tmp_path).path(zone_lookup_file()) == tmp_path / "lookup" / "taxi_zone_lookup.csv"
+
+
+def test_writer_places_valid_zone_lookup(tmp_path):
+    store = LocalStore(tmp_path)
+    file = zone_lookup_file()
+    assert store.missing([file]) == [file]
+    with store.writer(file) as f:
+        f.write(ZONE_LOOKUP_CSV)
+
+    assert store.path(file).read_bytes() == ZONE_LOOKUP_CSV
+    assert store.missing([file]) == []
+
+
+@pytest.mark.parametrize("body", [
+    b"<?xml version='1.0'?><Error><Code>AccessDenied</Code></Error>",
+    b'"LocationID","Borough","Zone","service_zone"\n',  # header only
+    b"\xff\xfe\x00garbage",  # not UTF-8
+])
+def test_writer_rejects_invalid_zone_lookup(tmp_path, body):
+    store = LocalStore(tmp_path)
+    file = zone_lookup_file()
+    with pytest.raises(InvalidFile):
+        with store.writer(file) as f:
+            f.write(body)
+
+    assert store.missing([file]) == [file]
     assert list(store.path(file).parent.iterdir()) == []

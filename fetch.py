@@ -1,8 +1,8 @@
 """
-Fetch Trip Record Files: download each one and place it in the local store.
+Fetch catalogue files: download each one and place it in the local store.
 
 A file only appears in the store once it has been fully downloaded, matches the expected
-length, and the store accepts it as readable parquet. Failures never raise; every file yields
+length, and the store accepts it as valid. Failures never raise; every file yields
 an Outcome.
 """
 import logging
@@ -15,9 +15,9 @@ from typing import Callable, Iterable, Iterator, List, Literal, Optional, Tuple
 import requests
 
 from store import InvalidFile, LocalStore
-from trip_record import TripRecordFile
+from trip_record import CatalogueFile
 
-OutcomeKind = Literal["ok", "http_error", "network_error", "invalid_parquet"]
+OutcomeKind = Literal["ok", "http_error", "network_error", "invalid_file"]
 
 # A Fetcher takes a URL and returns (expected content length or None, iterator of byte chunks).
 # It raises FetchError on failure, either when called or while iterating.
@@ -30,7 +30,7 @@ REQUEST_TIMEOUT = (10, 60)  # connect, read (seconds)
 
 @dataclass(frozen=True)
 class Outcome:
-    file: TripRecordFile
+    file: CatalogueFile
     kind: OutcomeKind
     path: Optional[Path] = None
     detail: str = ""
@@ -67,7 +67,7 @@ def requests_fetcher(url: str) -> Tuple[Optional[int], Iterator[bytes]]:
 
 
 def fetch_all(
-    files: Iterable[TripRecordFile],
+    files: Iterable[CatalogueFile],
     store: LocalStore,
     fetcher: Fetcher = requests_fetcher,
     max_workers: int = 8,
@@ -83,7 +83,7 @@ def fetch_all(
         return list(pool.map(lambda file: _fetch_one(file, store, fetcher, backoff), files))
 
 
-def _fetch_one(file: TripRecordFile, store: LocalStore, fetcher: Fetcher, backoff: float) -> Outcome:
+def _fetch_one(file: CatalogueFile, store: LocalStore, fetcher: Fetcher, backoff: float) -> Outcome:
     logging.info("Downloading file '%s'", file.url)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         outcome = _attempt(file, store, fetcher)
@@ -99,7 +99,7 @@ def _fetch_one(file: TripRecordFile, store: LocalStore, fetcher: Fetcher, backof
     return outcome
 
 
-def _attempt(file: TripRecordFile, store: LocalStore, fetcher: Fetcher) -> Outcome:
+def _attempt(file: CatalogueFile, store: LocalStore, fetcher: Fetcher) -> Outcome:
     try:
         expected_length, chunks = fetcher(file.url)
         with store.writer(file) as f:
@@ -114,7 +114,7 @@ def _attempt(file: TripRecordFile, store: LocalStore, fetcher: Fetcher) -> Outco
         kind: OutcomeKind = "network_error" if e.status is None else "http_error"
         return Outcome(file, kind, detail=str(e) if e.status is None else str(e.status))
     except InvalidFile as e:
-        return Outcome(file, "invalid_parquet", detail=str(e))
+        return Outcome(file, "invalid_file", detail=str(e))
 
 
 def _is_transient(outcome: Outcome) -> bool:

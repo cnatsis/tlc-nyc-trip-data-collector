@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trip_record import TripRecordFile  # noqa: E402
+from trip_record import TripRecordFile, ZoneLookupFile  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -20,3 +20,10 @@ def parquet_bytes() -> bytes:
 
 def trip_file(trip_type: str = "yellow", month: str = "2024-01") -> TripRecordFile:
     return TripRecordFile.from_url(f"https://example.test/trip-data/{trip_type}_tripdata_{month}.parquet")
+
+
+ZONE_LOOKUP_CSV = b'"LocationID","Borough","Zone","service_zone"\n1,"EWR","Newark Airport","EWR"\n'
+
+
+def zone_lookup_file() -> ZoneLookupFile:
+    return ZoneLookupFile.from_url("https://example.test/misc/taxi_zone_lookup.csv")

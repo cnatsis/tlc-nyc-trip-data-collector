@@ -20,14 +20,14 @@ URL_LIST_FILE = BASE_DIR / 'tlc_nyc_data_url_list.txt'
 def main() -> int:
     start = perf_counter()
 
-    # Discover the Trip Record Files the TLC page currently lists
+    # Discover the files the TLC page currently lists (Trip Record Files + zone lookup)
     files = discover(fetch_catalogue_page())
-    logging.info('Catalogue lists %d Trip Record Files', len(files))
+    logging.info('Catalogue lists %d files', len(files))
 
     # Flush URLs to file for future usage
     URL_LIST_FILE.write_text('\n'.join(f.url for f in files) + '\n')
 
-    # Fetch only the files the local store doesn't already hold as valid parquet
+    # Fetch only the files the local store doesn't already hold as valid copies
     store = LocalStore(DATA_DIR)
     missing = store.missing(files)
     logging.info('%d of %d files already in the local store, fetching %d',

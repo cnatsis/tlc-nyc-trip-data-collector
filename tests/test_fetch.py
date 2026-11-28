@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from conftest import parquet_bytes, trip_file
+from conftest import ZONE_LOOKUP_CSV, parquet_bytes, trip_file, zone_lookup_file
 from fetch import FetchError, fetch_all
 from store import LocalStore
 
@@ -70,7 +70,7 @@ def test_truncated_download_leaves_no_file(tmp_path):
     fetcher = FakeFetcher((len(body) + 100, body))
     [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
 
-    assert outcome.kind == "invalid_parquet"
+    assert outcome.kind == "invalid_file"
     assert files_under(tmp_path) == []
 
 
@@ -91,7 +91,7 @@ def test_non_parquet_body_is_rejected(tmp_path):
     body = b"<?xml version='1.0'?><Error><Code>AccessDenied</Code></Error>"
     [outcome] = fetch_all([FILE], LocalStore(tmp_path), fetcher=FakeFetcher(body), backoff=0)
 
-    assert outcome.kind == "invalid_parquet"
+    assert outcome.kind == "invalid_file"
     assert files_under(tmp_path) == []
 
 
@@ -101,3 +101,16 @@ def test_outcomes_follow_input_order(tmp_path):
 
     assert [o.file for o in outcomes] == files
     assert all(o.kind == "ok" for o in outcomes)
+
+
+def test_zone_lookup_and_trip_files_fetched_together(tmp_path):
+    lookup = zone_lookup_file()
+    bodies = {FILE.url: parquet_bytes(), lookup.url: ZONE_LOOKUP_CSV}
+
+    def fetcher(url):
+        return len(bodies[url]), iter([bodies[url]])
+
+    outcomes = fetch_all([FILE, lookup], LocalStore(tmp_path), fetcher=fetcher, backoff=0)
+
+    assert [o.kind for o in outcomes] == ["ok", "ok"]
+    assert files_under(tmp_path) == ["lookup/taxi_zone_lookup.csv", f"yellow/{FILE.name}"]

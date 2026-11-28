@@ -9,7 +9,7 @@
 ## Scope
 
 This project is used to automatically download all files that are uploaded to the Taxi and Limousine Commission (TLC)
-Trip Record Data for taxi trips in New York City.
+Trip Record Data for taxi trips in New York City, plus the taxi zone lookup table.
 
 ## Run
 
@@ -27,8 +27,13 @@ pip install -r requirements.txt
 python3 main.py
 ```
 
-Files are stored under `data/<trip type>/`, e.g. `data/yellow/yellow_tripdata_2024-01.parquet`. Re-running only
-downloads files that are new or not yet valid.
+Files are stored under `data/`:
+
+* Trip record files in `data/<trip type>/`, e.g. `data/yellow/yellow_tripdata_2024-01.parquet`
+* The taxi zone lookup table in `data/lookup/taxi_zone_lookup.csv`
+
+Re-running only downloads files that are new or not yet valid. The list of discovered URLs is written to
+`tlc_nyc_data_url_list.txt`.
 
 ### Tests
 

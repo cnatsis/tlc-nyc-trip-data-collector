@@ -2,12 +2,12 @@ import pytest
 
 from catalogue import discover
 from conftest import FIXTURES
-from trip_record import TripRecordFile
+from trip_record import TripRecordFile, ZoneLookupFile
 
 PAGE = (FIXTURES / "catalogue_page.html").read_text()
 
 
-def test_discovers_trip_record_files_sorted_and_deduplicated():
+def test_discovers_trip_record_files_sorted_and_deduplicated_then_zone_lookup():
     files = discover(PAGE)
 
     assert [f.name for f in files] == [
@@ -17,7 +17,14 @@ def test_discovers_trip_record_files_sorted_and_deduplicated():
         "green_tripdata_2024-01.parquet",
         "yellow_tripdata_2023-12.parquet",
         "yellow_tripdata_2024-01.parquet",
+        "taxi_zone_lookup.csv",
     ]
+    assert files[-1] == ZoneLookupFile("https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv")
+
+
+def test_page_without_zone_lookup_yields_only_trip_files():
+    files = discover('<a href="https://x/trip-data/green_tripdata_2020-01.parquet">g</a>')
+    assert [f.name for f in files] == ["green_tripdata_2020-01.parquet"]
 
 
 def test_strips_whitespace_from_urls():
@@ -27,7 +34,7 @@ def test_strips_whitespace_from_urls():
 def test_ignores_non_trip_record_links():
     names = {f.name for f in discover(PAGE)}
     assert "some_other_dataset.parquet" not in names
-    assert all(n.endswith("_tripdata_" + n.split("_tripdata_")[1]) for n in names)
+    assert "taxi_zones.zip" not in names
 
 
 def test_empty_page_yields_nothing():
