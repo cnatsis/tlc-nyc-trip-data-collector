@@ -1,0 +1,33 @@
+<!-- Minimal stand-in for the TLC Trip Record Data page, reproducing quirks seen on the live page. -->
+<html>
+<body>
+<div class="faq-v1">
+  <div>
+    <p><b>2024</b></p>
+    <ul>
+      <li>January</li>
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2024-01.parquet">Yellow Taxi Trip Records</a></li>
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/green_tripdata_2024-01.parquet">Green Taxi Trip Records</a></li>
+      <!-- trailing whitespace inside href, as on the live page -->
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/fhvhv_tripdata_2024-01.parquet ">High Volume For-Hire Vehicle Trip Records</a></li>
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/fhv_tripdata_2024-01.parquet">For-Hire Vehicle Trip Records</a></li>
+    </ul>
+  </div>
+  <div>
+    <p><b>2023</b></p>
+    <ul>
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2023-12.parquet">Yellow Taxi Trip Records</a></li>
+      <!-- the same file linked twice, once with trailing whitespace -->
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/fhv_tripdata_2023-12.parquet ">For-Hire Vehicle Trip Records</a></li>
+      <li><a href="https://d37ci6vzurychx.cloudfront.net/trip-data/fhv_tripdata_2023-12.parquet">For-Hire Vehicle Trip Records</a></li>
+    </ul>
+  </div>
+</div>
+<div>
+  <a href="https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv">Taxi Zone Lookup Table</a>
+  <a href="https://d37ci6vzurychx.cloudfront.net/misc/taxi_zones.zip">Taxi Zone Shapefile</a>
+  <a href="https://d37ci6vzurychx.cloudfront.net/misc/some_other_dataset.parquet">Unrelated parquet</a>
+  <a href="/assets/tlc/downloads/pdf/data_dictionary_trip_records_yellow.pdf">Data Dictionary</a>
+</div>
+</body>
+</html>

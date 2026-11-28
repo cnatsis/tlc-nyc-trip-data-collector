@@ -2,7 +2,7 @@ version: "3"
 services:
   app:
     image: com.github.cnatsis/tlc-nyc-trip-data-collector:latest
-    restart: "unless-stopped"
+    restart: "on-failure"
     build: .
     user: ${USER_ID}
     volumes:
