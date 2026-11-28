@@ -1,20 +1,14 @@
-import asyncio
-import contextvars
-import functools
 import logging
-import os
-from os.path import isfile, join
-import pyarrow.parquet as pq
+import sys
+from pathlib import Path
 from time import perf_counter
-from typing import List
 
-import requests
 from bs4 import BeautifulSoup
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
-from webdriver_manager.chrome import ChromeDriverManager
+
+from fetch import fetch_all
 
 logging.basicConfig(
     format='%(asctime)s %(levelname)-8s %(message)s',
@@ -22,7 +16,9 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S')
 
 TLC_URL = 'https://www1.nyc.gov/site/tlc/about/tlc-trip-record-data.page'
-DATA_DIR = 'data'
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / 'data'
+URL_LIST_FILE = BASE_DIR / 'tlc_nyc_data_url_list.txt'
 
 
 def construct_url_list() -> set:
@@ -37,7 +33,7 @@ def construct_url_list() -> set:
     chrome_options.add_argument("--headless")
     chrome_options.add_argument("--no-sandbox")
 
-    driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=chrome_options)
+    driver = webdriver.Chrome(options=chrome_options)
     driver.get(TLC_URL)
     link = driver.find_element(By.LINK_TEXT, 'Expand All')
     link.click()
@@ -53,99 +49,25 @@ def construct_url_list() -> set:
     return url_list
 
 
-def write_to_file(file_name: str, data: List[str]) -> None:
-    """
-    Writes data to file
-
-    :param file_name: file name
-    :param data: data to write
-    """
-    with open(file_name, 'w') as f:
-        f.write('\n'.join(data))
-
-
-def clean_faulty_files() -> None:
-    """
-    Removes all faulty parquet files from the data directory
-    """
-    files = [f for f in os.listdir(DATA_DIR) if isfile(join(DATA_DIR, f))]
-    for f in files:
-        try:
-            pq.ParquetFile('{}/{}'.format(DATA_DIR, f))
-        except Exception as e:
-            logging.info("Deleting corrupted file '{}': {}".format(f, e))
-            os.remove('{}/{}'.format(DATA_DIR, f))
-
-
-async def download_file(file_url: str) -> None:
-    """
-    Download a single file in concurrent mode. Output file is stored in the 'data' directory.
-
-    :param file_url: URL of data file
-    """
-    logging.info("Downloading file '{}'".format(file_url))
-    file_name = file_url.split('/')[-1]
-
-    content = http_get(file_url)
-    with open(os.path.join(os.path.dirname(__file__), DATA_DIR, file_name), 'wb') as f:
-        f.write(await content)
-    logging.info("Finished downloading file '{}'".format(file_url))
-
-
-async def download_all_files(url_list: List[str]) -> None:
-    """
-    Method to download all files concurrently
-
-    :param url_list: URLs to download files from
-    """
-    await asyncio.gather(*[download_file(f) for f in url_list])
-
-
-def http_get_sync(url: str) -> bytes:
-    """
-    Synchronous call to get the content of a URL
-    :param url: URL address
-    :return: URL content
-    """
-    response = requests.get(url)
-    return response.content
-
-
-async def http_get(url: str):
-    return await to_thread(http_get_sync, url)
-
-
-async def to_thread(func, /, *args, **kwargs):
-    """
-    Asyncio's to_thread implementation on Python 3.9
-    """
-    loop = asyncio.get_running_loop()
-    ctx = contextvars.copy_context()
-    func_call = functools.partial(ctx.run, func, *args, **kwargs)
-    return await loop.run_in_executor(None, func_call)
-
-
-async def main():
+def main() -> int:
     start = perf_counter()
 
     # Fetch URLs list from the web using scraper
-    s3_urls = list(construct_url_list())
+    s3_urls = sorted(construct_url_list())
 
     # Flush URLs to file for future usage
-    write_to_file('tlc_nyc_data_url_list.txt', s3_urls)
+    URL_LIST_FILE.write_text('\n'.join(s3_urls))
 
-    # Download all files asynchronously
-    await download_all_files(s3_urls)
+    # Download, verify and place all files
+    outcomes = fetch_all(s3_urls, DATA_DIR)
 
-    # Cleanup faulty parquet files
-    clean_faulty_files()
-
-    logging.info('Total time: {}'.format(perf_counter() - start))
-
-
-def run() -> None:
-    asyncio.run(main())
+    failed = [o for o in outcomes if o.kind != 'ok']
+    for o in failed:
+        logging.error("Failed: %s (%s %s)", o.url, o.kind, o.detail)
+    logging.info('Downloaded %d/%d files, %d failed. Total time: %.1fs',
+                 len(outcomes) - len(failed), len(outcomes), len(failed), perf_counter() - start)
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':
-    run()
+    sys.exit(main())
